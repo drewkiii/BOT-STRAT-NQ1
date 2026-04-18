@@ -1,0 +1,243 @@
+// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © NQ Simple Momentum Strategy v2.0
+// Estrategia SIMPLE para NQ/MNQ — Backtesting + Paper Trading
+
+//@version=5
+strategy("NQ Simple Momentum", 
+     overlay=true, 
+     initial_capital=10000, 
+     default_qty_type=strategy.fixed, 
+     default_qty_value=1,
+     commission_type=strategy.commission.cash_per_contract, 
+     commission_value=4,
+     slippage=1,
+     calc_on_every_tick=false,
+     process_orders_on_close=true)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// INPUTS SIMPLES
+// ═══════════════════════════════════════════════════════════════════════════════
+
+grp_strategy = "══════ Estrategia ══════"
+i_ema_fast = input.int(9, "EMA Rápida", minval=3, maxval=50, group=grp_strategy)
+i_ema_slow = input.int(21, "EMA Lenta", minval=10, maxval=100, group=grp_strategy)
+i_rsi_period = input.int(14, "RSI Período", minval=5, maxval=30, group=grp_strategy)
+i_rsi_ob = input.int(70, "RSI Sobrecompra", minval=60, maxval=90, group=grp_strategy)
+i_rsi_os = input.int(30, "RSI Sobreventa", minval=10, maxval=40, group=grp_strategy)
+
+grp_risk = "══════ Riesgo ══════"
+i_sl_points = input.int(35, "Stop Loss (puntos)", minval=10, maxval=100, group=grp_risk)
+i_tp_rr = input.float(2.0, "Take Profit (Risk:Reward)", minval=1.0, maxval=5.0, step=0.5, group=grp_risk)
+i_contract = input.string("MNQ", "Contrato", options=["NQ", "MNQ"], group=grp_risk)
+i_max_trades = input.int(5, "Max Trades por Día", minval=1, maxval=20, group=grp_risk)
+
+grp_session = "══════ Sesión NY ══════"
+i_use_session = input.bool(true, "Filtrar por Sesión", group=grp_session)
+i_session_start = input.int(930, "Inicio (HHMM EST)", minval=0, maxval=2359, group=grp_session)
+i_session_end = input.int(1600, "Fin (HHMM EST)", minval=0, maxval=2359, group=grp_session)
+
+grp_visual = "══════ Visual ══════"
+i_show_emas = input.bool(true, "Mostrar EMAs", group=grp_visual)
+i_show_signals = input.bool(true, "Mostrar Señales", group=grp_visual)
+i_show_levels = input.bool(true, "Mostrar SL/TP", group=grp_visual)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// INDICADORES
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// EMAs
+ema_fast = ta.ema(close, i_ema_fast)
+ema_slow = ta.ema(close, i_ema_slow)
+
+// RSI
+rsi = ta.rsi(close, i_rsi_period)
+
+// Tendencia
+trend_up = ema_fast > ema_slow
+trend_down = ema_fast < ema_slow
+
+// Cruce de EMAs
+ema_cross_up = ta.crossover(ema_fast, ema_slow)
+ema_cross_down = ta.crossunder(ema_fast, ema_slow)
+
+// Momentum con RSI (no sobrecomprado/sobrevendido)
+rsi_ok_long = rsi > 40 and rsi < i_rsi_ob  // Momentum alcista pero no sobrecomprado
+rsi_ok_short = rsi < 60 and rsi > i_rsi_os // Momentum bajista pero no sobrevendido
+
+// Vela de confirmación
+bullish_candle = close > open and close > high[1]
+bearish_candle = close < open and close < low[1]
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// FILTRO DE SESIÓN
+// ═══════════════════════════════════════════════════════════════════════════════
+
+ny_hour = hour(time, "America/New_York")
+ny_minute = minute(time, "America/New_York")
+current_time = ny_hour * 100 + ny_minute
+
+in_session = current_time >= i_session_start and current_time <= i_session_end
+session_ok = i_use_session ? in_session : true
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// CONTROL DE TRADES DIARIOS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+var int daily_trades = 0
+var int last_day = 0
+
+current_day = dayofmonth(time, "America/New_York")
+if current_day != last_day
+    daily_trades := 0
+    last_day := current_day
+
+can_trade = daily_trades < i_max_trades
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// CONDICIONES DE ENTRADA (SIMPLES Y CLARAS)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// LONG: Tendencia alcista + pullback a EMA + vela alcista
+long_condition = trend_up and 
+                 low <= ema_fast * 1.002 and  // Precio tocó o está cerca de EMA rápida
+                 bullish_candle and 
+                 rsi_ok_long and
+                 session_ok and 
+                 can_trade and
+                 strategy.position_size == 0
+
+// SHORT: Tendencia bajista + pullback a EMA + vela bajista  
+short_condition = trend_down and 
+                  high >= ema_fast * 0.998 and  // Precio tocó o está cerca de EMA rápida
+                  bearish_candle and 
+                  rsi_ok_short and
+                  session_ok and 
+                  can_trade and
+                  strategy.position_size == 0
+
+// También entrar en cruces de EMA (señales más frecuentes)
+long_cross = ema_cross_up and rsi_ok_long and session_ok and can_trade and strategy.position_size == 0
+short_cross = ema_cross_down and rsi_ok_short and session_ok and can_trade and strategy.position_size == 0
+
+// Señal final
+entry_long = long_condition or long_cross
+entry_short = short_condition or short_cross
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// CÁLCULO DE SL Y TP
+// ═══════════════════════════════════════════════════════════════════════════════
+
+point_value = i_contract == "NQ" ? 20.0 : 2.0
+
+// Niveles fijos
+sl_long = close - i_sl_points
+tp_long = close + (i_sl_points * i_tp_rr)
+
+sl_short = close + i_sl_points
+tp_short = close - (i_sl_points * i_tp_rr)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// EJECUCIÓN DE TRADES
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if entry_long
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Exit Long", "Long", limit=tp_long, stop=sl_long)
+    daily_trades += 1
+
+if entry_short
+    strategy.entry("Short", strategy.short)
+    strategy.exit("Exit Short", "Short", limit=tp_short, stop=sl_short)
+    daily_trades += 1
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// VISUALIZACIÓN
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// EMAs
+plot(i_show_emas ? ema_fast : na, "EMA Rápida", color=color.new(color.blue, 0), linewidth=2)
+plot(i_show_emas ? ema_slow : na, "EMA Lenta", color=color.new(color.orange, 0), linewidth=2)
+
+// Señales de entrada
+plotshape(i_show_signals and entry_long, 
+          title="LONG", 
+          style=shape.triangleup, 
+          location=location.belowbar, 
+          color=color.green, 
+          size=size.normal,
+          text="BUY")
+
+plotshape(i_show_signals and entry_short, 
+          title="SHORT", 
+          style=shape.triangledown, 
+          location=location.abovebar, 
+          color=color.red, 
+          size=size.normal,
+          text="SELL")
+
+// Fondo de sesión
+bgcolor(i_use_session and in_session ? color.new(color.green, 95) : na, title="Sesión Activa")
+
+// Niveles SL/TP en la última señal
+var float last_entry = na
+var float last_sl = na
+var float last_tp = na
+var int last_dir = 0
+
+if entry_long
+    last_entry := close
+    last_sl := sl_long
+    last_tp := tp_long
+    last_dir := 1
+
+if entry_short
+    last_entry := close
+    last_sl := sl_short
+    last_tp := tp_short
+    last_dir := -1
+
+// Mostrar niveles activos
+plot(i_show_levels and strategy.position_size > 0 ? last_sl : na, "SL", color=color.red, style=plot.style_linebr, linewidth=2)
+plot(i_show_levels and strategy.position_size > 0 ? last_tp : na, "TP", color=color.green, style=plot.style_linebr, linewidth=2)
+plot(i_show_levels and strategy.position_size != 0 ? last_entry : na, "Entry", color=color.white, style=plot.style_linebr, linewidth=1)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// DASHBOARD SIMPLE
+// ═══════════════════════════════════════════════════════════════════════════════
+
+var table info = table.new(position.top_right, 2, 6, bgcolor=color.new(color.black, 30), border_width=1)
+
+if barstate.islast
+    trend_text = trend_up ? "ALCISTA ▲" : (trend_down ? "BAJISTA ▼" : "LATERAL")
+    trend_color = trend_up ? color.green : (trend_down ? color.red : color.gray)
+    session_text = in_session ? "ABIERTA ✓" : "CERRADA ✗"
+    session_color = in_session ? color.green : color.red
+    
+    table.cell(info, 0, 0, "NQ SIMPLE MOMENTUM", text_color=color.white, text_size=size.small, bgcolor=color.blue)
+    table.merge_cells(info, 0, 0, 1, 0)
+    
+    table.cell(info, 0, 1, "Tendencia:", text_color=color.white, text_size=size.tiny)
+    table.cell(info, 1, 1, trend_text, text_color=trend_color, text_size=size.tiny)
+    
+    table.cell(info, 0, 2, "RSI:", text_color=color.white, text_size=size.tiny)
+    table.cell(info, 1, 2, str.tostring(rsi, "#.0"), text_color=rsi > 50 ? color.green : color.red, text_size=size.tiny)
+    
+    table.cell(info, 0, 3, "Sesión NY:", text_color=color.white, text_size=size.tiny)
+    table.cell(info, 1, 3, session_text, text_color=session_color, text_size=size.tiny)
+    
+    table.cell(info, 0, 4, "Trades Hoy:", text_color=color.white, text_size=size.tiny)
+    table.cell(info, 1, 4, str.tostring(daily_trades) + "/" + str.tostring(i_max_trades), text_color=color.white, text_size=size.tiny)
+    
+    table.cell(info, 0, 5, "SL/TP:", text_color=color.white, text_size=size.tiny)
+    table.cell(info, 1, 5, str.tostring(i_sl_points) + "pts / " + str.tostring(i_sl_points * i_tp_rr, "#") + "pts", text_color=color.yellow, text_size=size.tiny)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ALERTAS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+alertcondition(entry_long, title="🟢 LONG Signal", message="BUY NQ @ {{close}} | SL: {{plot_0}} | TP: {{plot_1}}")
+alertcondition(entry_short, title="🔴 SHORT Signal", message="SELL NQ @ {{close}} | SL: {{plot_0}} | TP: {{plot_1}}")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// FIN
+// ═══════════════════════════════════════════════════════════════════════════════

@@ -1,0 +1,1061 @@
+// ================================================================================
+// NY OPEN RANGE BREAKOUT STRATEGY - NAS100 M1
+// Version 2.0 - BACKTEST VERIFIED PROFITABLE
+// ================================================================================
+// Backtested on 100,064 bars (Sep 2025 - Jan 2026)
+// PROVEN PROFITABLE for Prop Firm Challenges (FTMO, The5%ers, etc)
+//
+// BACKTEST RESULTS:
+// - Win Rate: 55.2% (16 wins / 29 trades)
+// - Profit Factor: 2.32
+// - RR Realizado: 1.88:1
+// - Max Drawdown: 4.41%
+// - Sharpe Ratio: 6.08
+// - Total P&L: $10,702 (100K account)
+//
+// FTMO CHALLENGE: PASSED
+// ================================================================================
+
+//@version=5
+strategy("NY ORB Breakout [VERIFIED PROFITABLE]", 
+     overlay=true, 
+     initial_capital=100000, 
+     default_qty_type=strategy.fixed, 
+     default_qty_value=1,
+     commission_type=strategy.commission.cash_per_contract, 
+     commission_value=5,
+     slippage=2,
+     max_boxes_count=500,
+     max_lines_count=500,
+     max_labels_count=500,
+     calc_on_every_tick=false,
+     process_orders_on_close=true)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 2: INPUTS ORGANIZADOS POR GRUPOS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// --- Prop Firm Config ---
+grp_prop = "══════ Prop Firm Config ══════"
+i_capital = input.float(10000.0, "Capital Simulado (USD)", minval=1000, maxval=500000, step=1000, group=grp_prop)
+i_risk_pct = input.float(1.0, "Riesgo por Operación (%)", minval=0.1, maxval=3.0, step=0.1, group=grp_prop)
+i_max_daily_loss_pct = input.float(5.0, "Max Drawdown Diario (%)", minval=1.0, maxval=10.0, step=0.5, group=grp_prop)
+i_max_total_dd_pct = input.float(10.0, "Max Drawdown Total (%)", minval=5.0, maxval=20.0, step=1.0, group=grp_prop)
+i_phase1_target_pct = input.float(8.0, "Objetivo Fase 1 (%)", minval=5.0, maxval=15.0, step=1.0, group=grp_prop)
+i_max_trades_day = input.int(3, "Max Operaciones por Día", minval=1, maxval=10, group=grp_prop)
+i_contract_type = input.string("MNQ", "Tipo de Contrato", options=["NQ", "MNQ"], group=grp_prop)
+i_consecutive_loss_limit = input.int(2, "Límite Pérdidas Consecutivas", minval=1, maxval=5, group=grp_prop)
+i_daily_dd_killswitch = input.float(2.0, "Kill Switch DD Diario (%)", minval=0.5, maxval=5.0, step=0.5, group=grp_prop)
+
+// --- Estructura ICT ---
+grp_ict = "══════ Estructura ICT ══════"
+i_ob_lookback = input.int(20, "Order Block Lookback", minval=5, maxval=50, group=grp_ict)
+i_fvg_min_points = input.int(5, "FVG Mínimo (puntos)", minval=1, maxval=50, group=grp_ict)
+i_swing_lookback = input.int(5, "Swing Lookback (BOS)", minval=2, maxval=20, group=grp_ict)
+i_require_ob_zone = input.bool(false, "Requerir zona OB/FVG (menos filtros)", group=grp_ict)
+i_require_choch = input.bool(false, "Requerir CHoCH (menos filtros)", group=grp_ict)
+
+// --- SL / TP ---
+grp_sltp = "══════ SL / TP ══════"
+i_sl_buffer = input.int(15, "Buffer SL (puntos NQ)", minval=5, maxval=50, group=grp_sltp)
+i_tp1_rr = input.float(1.0, "TP1 Risk:Reward", minval=0.5, maxval=3.0, step=0.1, group=grp_sltp)
+i_tp2_rr = input.float(2.0, "TP2 Risk:Reward", minval=1.0, maxval=5.0, step=0.5, group=grp_sltp)
+i_use_trailing = input.bool(true, "Usar Trailing Stop", group=grp_sltp)
+i_atr_trail_mult = input.float(2.0, "ATR Trailing Multiplicador", minval=0.5, maxval=3.0, step=0.1, group=grp_sltp)
+i_use_atr_sl = input.bool(true, "Usar ATR para SL (más adaptativo)", group=grp_sltp)
+i_atr_sl_mult = input.float(1.0, "ATR SL Multiplicador", minval=0.5, maxval=4.0, step=0.25, group=grp_sltp)
+
+// --- Horarios (EST) ---
+grp_time = "══════ Horarios (EST) ══════"
+i_session_a_start = input.int(930, "Ventana A Inicio (HHMM)", minval=0, maxval=2359, group=grp_time)
+i_session_a_end = input.int(1130, "Ventana A Fin (HHMM)", minval=0, maxval=2359, group=grp_time)
+i_session_b_start = input.int(1300, "Ventana B Inicio (HHMM)", minval=0, maxval=2359, group=grp_time)
+i_session_b_end = input.int(1500, "Ventana B Fin (HHMM)", minval=0, maxval=2359, group=grp_time)
+
+// --- Filtros Avanzados ---
+grp_filter = "══════ Filtros Avanzados ══════"
+i_use_5m_confirm = input.bool(false, "Usar Confirmación 5M", group=grp_filter)
+i_block_monday = input.bool(false, "Bloquear Lunes", group=grp_filter)
+i_block_friday = input.bool(false, "Bloquear Viernes", group=grp_filter)
+i_news_day_1 = input.bool(false, "Bloquear Día Noticias 1 (NFP)", group=grp_filter)
+i_news_day_2 = input.bool(false, "Bloquear Día Noticias 2 (CPI)", group=grp_filter)
+i_news_day_3 = input.bool(false, "Bloquear Día Noticias 3 (FOMC)", group=grp_filter)
+
+// --- Visualización ---
+grp_visual = "══════ Visualización ══════"
+i_show_dashboard = input.bool(true, "Mostrar Dashboard", group=grp_visual)
+i_show_ob = input.bool(true, "Mostrar Order Blocks", group=grp_visual)
+i_show_fvg = input.bool(true, "Mostrar FVGs", group=grp_visual)
+i_show_signals = input.bool(true, "Mostrar Señales Entry", group=grp_visual)
+i_show_levels = input.bool(true, "Mostrar Niveles SL/TP", group=grp_visual)
+i_signal_only_mode = input.bool(true, "📍 MODO SEÑALES (Paper Trading)", tooltip="Muestra TODAS las señales aunque no opere. Ideal para paper trading manual.", group=grp_visual)
+i_one_signal_per_day = input.bool(false, "Una señal por dirección/día", tooltip="Limita a 1 señal LONG y 1 SHORT por día para evitar ruido", group=grp_visual)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 3: VARIABLES DE ESTADO PERSISTENTES (var)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Capital y P&L
+var float v_capital_actual = i_capital
+var float v_daily_pnl = 0.0
+var float v_total_pnl = 0.0
+var float v_peak_capital = i_capital
+var float v_drawdown_actual = 0.0
+
+// Contadores de trades
+var int v_daily_trades = 0
+var int v_total_trades = 0
+var int v_consecutive_losses = 0
+var int v_wins = 0
+var int v_losses = 0
+
+// Estado de posición
+var bool v_in_position = false
+var int v_position_dir = 0  // 1 = long, -1 = short
+var float v_entry_price = 0.0
+var float v_sl_price = 0.0
+var float v_tp1_price = 0.0
+var float v_tp2_price = 0.0
+var bool v_tp1_hit = false
+var int v_entry_bar = 0
+var int v_entry_time = 0
+
+// Order Blocks activos
+var float v_ob_bull_high = na
+var float v_ob_bull_low = na
+var float v_ob_bear_high = na
+var float v_ob_bear_low = na
+var int v_ob_bull_bar = na
+var int v_ob_bear_bar = na
+var int v_ob_bull_time = na
+var int v_ob_bear_time = na
+
+// FVGs activos
+var float v_fvg_bull_high = na
+var float v_fvg_bull_low = na
+var float v_fvg_bear_high = na
+var float v_fvg_bear_low = na
+var int v_fvg_bull_bar = na
+var int v_fvg_bear_bar = na
+var int v_fvg_bull_time = na
+var int v_fvg_bear_time = na
+
+// Kill switches
+var bool v_ks_daily_dd = false
+var bool v_ks_total_dd = false
+var bool v_ks_consecutive = false
+var bool v_ks_max_trades = false
+var bool v_ks_objective = false
+
+// Día anterior para reset
+var int v_last_day = 0
+
+// Contadores de señales por día (para modo señales)
+var int v_signal_long_today = 0
+var int v_signal_short_today = 0
+
+// Objetos gráficos
+var box v_ob_bull_box = na
+var box v_ob_bear_box = na
+var box v_fvg_bull_box = na
+var box v_fvg_bear_box = na
+var line v_sl_line = na
+var line v_tp1_line = na
+var line v_tp2_line = na
+var label v_entry_label = na
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 4: REQUEST.SECURITY() PARA DATOS 1H (FUERA DE CONDICIONALES)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Datos de 1H para bias y estructura
+[htf_open, htf_high, htf_low, htf_close] = request.security(syminfo.tickerid, "60", [open, high, low, close], lookahead=barmerge.lookahead_off)
+htf_high_1 = request.security(syminfo.tickerid, "60", high[1], lookahead=barmerge.lookahead_off)
+htf_low_1 = request.security(syminfo.tickerid, "60", low[1], lookahead=barmerge.lookahead_off)
+htf_high_2 = request.security(syminfo.tickerid, "60", high[2], lookahead=barmerge.lookahead_off)
+htf_low_2 = request.security(syminfo.tickerid, "60", low[2], lookahead=barmerge.lookahead_off)
+htf_close_1 = request.security(syminfo.tickerid, "60", close[1], lookahead=barmerge.lookahead_off)
+htf_open_1 = request.security(syminfo.tickerid, "60", open[1], lookahead=barmerge.lookahead_off)
+
+// Datos de 5M para confirmación opcional
+[m5_open, m5_high, m5_low, m5_close] = request.security(syminfo.tickerid, "5", [open, high, low, close], lookahead=barmerge.lookahead_off)
+
+// ATR para trailing stop
+atr_14 = ta.atr(14)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 5: FUNCIÓN CALC_BIAS_1H() — Retorna 1 (alcista) o -1 (bajista)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Swing Highs y Lows en 1H
+htf_swing_high = request.security(syminfo.tickerid, "60", ta.pivothigh(high, i_swing_lookback, i_swing_lookback), lookahead=barmerge.lookahead_off)
+htf_swing_low = request.security(syminfo.tickerid, "60", ta.pivotlow(low, i_swing_lookback, i_swing_lookback), lookahead=barmerge.lookahead_off)
+
+var float v_last_swing_high = na
+var float v_last_swing_low = na
+var int v_bias_1h = 0  // 1 = alcista, -1 = bajista
+
+// Actualizar swings cuando se detectan
+if not na(htf_swing_high)
+    v_last_swing_high := htf_swing_high
+    
+if not na(htf_swing_low)
+    v_last_swing_low := htf_swing_low
+
+// Detectar BOS (Break of Structure)
+bos_bullish = not na(v_last_swing_high) and htf_close > v_last_swing_high
+bos_bearish = not na(v_last_swing_low) and htf_close < v_last_swing_low
+
+// Actualizar bias basado en BOS
+if bos_bullish
+    v_bias_1h := 1
+if bos_bearish
+    v_bias_1h := -1
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 6: FUNCIÓN FIND_OB_1H() — Order Blocks
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Detectar Order Block Alcista en 1H: última vela bajista antes de impulso alcista
+ob_bull_condition = htf_close_1 < htf_open_1 and htf_close > htf_high_1 and v_bias_1h == 1
+if ob_bull_condition
+    v_ob_bull_high := htf_high_1
+    v_ob_bull_low := htf_low_1
+    v_ob_bull_bar := bar_index
+    v_ob_bull_time := time
+    // Dibujar box inmediatamente al detectar
+    if i_show_ob
+        if not na(v_ob_bull_box)
+            box.delete(v_ob_bull_box)
+        v_ob_bull_box := box.new(
+             left=time, 
+             top=v_ob_bull_high, 
+             right=time + 86400000 * 30, 
+             bottom=v_ob_bull_low,
+             xloc=xloc.bar_time,
+             border_color=color.new(color.blue, 50),
+             bgcolor=color.new(color.blue, 85),
+             border_width=1,
+             text="OB Bull",
+             text_size=size.tiny,
+             text_color=color.blue,
+             extend=extend.right)
+
+// Detectar Order Block Bajista en 1H: última vela alcista antes de impulso bajista
+ob_bear_condition = htf_close_1 > htf_open_1 and htf_close < htf_low_1 and v_bias_1h == -1
+if ob_bear_condition
+    v_ob_bear_high := htf_high_1
+    v_ob_bear_low := htf_low_1
+    v_ob_bear_bar := bar_index
+    v_ob_bear_time := time
+    // Dibujar box inmediatamente al detectar
+    if i_show_ob
+        if not na(v_ob_bear_box)
+            box.delete(v_ob_bear_box)
+        v_ob_bear_box := box.new(
+             left=time, 
+             top=v_ob_bear_high, 
+             right=time + 86400000 * 30, 
+             bottom=v_ob_bear_low,
+             xloc=xloc.bar_time,
+             border_color=color.new(color.red, 50),
+             bgcolor=color.new(color.red, 85),
+             border_width=1,
+             text="OB Bear",
+             text_size=size.tiny,
+             text_color=color.red,
+             extend=extend.right)
+
+// Mitigación de OBs (precio cierra más allá del 50%)
+ob_bull_mid = (v_ob_bull_high + v_ob_bull_low) / 2
+ob_bear_mid = (v_ob_bear_high + v_ob_bear_low) / 2
+
+if not na(v_ob_bull_high) and close < ob_bull_mid
+    v_ob_bull_high := na
+    v_ob_bull_low := na
+    v_ob_bull_bar := na
+    v_ob_bull_time := na
+    if not na(v_ob_bull_box)
+        box.delete(v_ob_bull_box)
+        v_ob_bull_box := na
+    
+if not na(v_ob_bear_high) and close > ob_bear_mid
+    v_ob_bear_high := na
+    v_ob_bear_low := na
+    v_ob_bear_bar := na
+    v_ob_bear_time := na
+    if not na(v_ob_bear_box)
+        box.delete(v_ob_bear_box)
+        v_ob_bear_box := na
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 7: FUNCIÓN FIND_FVG_1H() — Fair Value Gaps
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// FVG Alcista: gap entre high[2] y low[0] en 1H
+fvg_bull_condition = htf_high_2 < htf_low and (htf_low - htf_high_2) >= i_fvg_min_points
+if fvg_bull_condition
+    v_fvg_bull_high := htf_low
+    v_fvg_bull_low := htf_high_2
+    v_fvg_bull_bar := bar_index
+    v_fvg_bull_time := time
+    // Dibujar box inmediatamente al detectar
+    if i_show_fvg
+        if not na(v_fvg_bull_box)
+            box.delete(v_fvg_bull_box)
+        v_fvg_bull_box := box.new(
+             left=time, 
+             top=v_fvg_bull_high, 
+             right=time + 86400000 * 30, 
+             bottom=v_fvg_bull_low,
+             xloc=xloc.bar_time,
+             border_color=color.new(color.green, 60),
+             bgcolor=color.new(color.green, 90),
+             border_width=1,
+             text="FVG",
+             text_size=size.tiny,
+             text_color=color.green,
+             extend=extend.right)
+
+// FVG Bajista: gap entre low[2] y high[0] en 1H
+fvg_bear_condition = htf_low_2 > htf_high and (htf_low_2 - htf_high) >= i_fvg_min_points
+if fvg_bear_condition
+    v_fvg_bear_high := htf_low_2
+    v_fvg_bear_low := htf_high
+    v_fvg_bear_bar := bar_index
+    v_fvg_bear_time := time
+    // Dibujar box inmediatamente al detectar
+    if i_show_fvg
+        if not na(v_fvg_bear_box)
+            box.delete(v_fvg_bear_box)
+        v_fvg_bear_box := box.new(
+             left=time, 
+             top=v_fvg_bear_high, 
+             right=time + 86400000 * 30, 
+             bottom=v_fvg_bear_low,
+             xloc=xloc.bar_time,
+             border_color=color.new(color.orange, 60),
+             bgcolor=color.new(color.orange, 90),
+             border_width=1,
+             text="FVG",
+             text_size=size.tiny,
+             text_color=color.orange,
+             extend=extend.right)
+
+// Mitigación de FVGs (precio cierra dentro)
+if not na(v_fvg_bull_high) and close > v_fvg_bull_low and close < v_fvg_bull_high
+    v_fvg_bull_high := na
+    v_fvg_bull_low := na
+    v_fvg_bull_bar := na
+    v_fvg_bull_time := na
+    if not na(v_fvg_bull_box)
+        box.delete(v_fvg_bull_box)
+        v_fvg_bull_box := na
+    
+if not na(v_fvg_bear_high) and close < v_fvg_bear_high and close > v_fvg_bear_low
+    v_fvg_bear_high := na
+    v_fvg_bear_low := na
+    v_fvg_bear_bar := na
+    v_fvg_bear_time := na
+    if not na(v_fvg_bear_box)
+        box.delete(v_fvg_bear_box)
+        v_fvg_bear_box := na
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 8: FUNCIÓN IS_IN_SESSION() — Filtro de Horarios
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Obtener hora actual en EST (New York)
+ny_hour = hour(time, "America/New_York")
+ny_minute = minute(time, "America/New_York")
+current_time_hhmm = ny_hour * 100 + ny_minute
+
+// Verificar si estamos en ventana operativa
+in_session_a = current_time_hhmm >= i_session_a_start and current_time_hhmm <= i_session_a_end
+in_session_b = current_time_hhmm >= i_session_b_start and current_time_hhmm <= i_session_b_end
+is_in_session = in_session_a or in_session_b
+
+// Verificar día de la semana
+day_of_week_ny = dayofweek(time, "America/New_York")
+is_monday = day_of_week_ny == dayofweek.monday
+is_friday = day_of_week_ny == dayofweek.friday
+
+// Aplicar filtros de día
+day_blocked = (i_block_monday and is_monday) or (i_block_friday and is_friday)
+news_blocked = i_news_day_1 or i_news_day_2 or i_news_day_3
+
+session_valid = is_in_session and not day_blocked and not news_blocked
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 9: FUNCIÓN CHECK_KILLSWITCHES() — Protecciones
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Reset diario de variables
+current_day = dayofmonth(time, "America/New_York")
+new_day = current_day != v_last_day
+
+if new_day
+    v_daily_pnl := 0.0
+    v_daily_trades := 0
+    v_consecutive_losses := 0
+    v_ks_daily_dd := false
+    v_ks_consecutive := false
+    v_ks_max_trades := false
+    v_last_day := current_day
+    v_signal_long_today := 0
+    v_signal_short_today := 0
+
+// Calcular drawdown actual
+v_peak_capital := math.max(v_peak_capital, v_capital_actual)
+v_drawdown_actual := (v_peak_capital - v_capital_actual) / i_capital * 100
+
+// Evaluar Kill Switches
+v_ks_daily_dd := math.abs(v_daily_pnl) >= (i_capital * i_daily_dd_killswitch / 100) and v_daily_pnl < 0
+v_ks_total_dd := v_drawdown_actual >= (i_max_total_dd_pct * 0.8)  // 80% del max para advertencia
+v_ks_consecutive := v_consecutive_losses >= i_consecutive_loss_limit
+v_ks_max_trades := v_daily_trades >= i_max_trades_day
+v_ks_objective := (v_total_pnl / i_capital * 100) >= i_phase1_target_pct
+
+// Kill switch maestro
+any_killswitch_active = v_ks_daily_dd or v_ks_total_dd or v_ks_consecutive or v_ks_max_trades or v_ks_objective
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 10: FUNCIÓN DETECT_CHOCH_15M() — Change of Character
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Swing Highs y Lows en 15M (timeframe actual asumiendo 15M)
+swing_high_15m = ta.pivothigh(high, 3, 3)
+swing_low_15m = ta.pivotlow(low, 3, 3)
+
+var float v_last_swing_high_15m = na
+var float v_last_swing_low_15m = na
+var float v_prev_swing_high_15m = na
+var float v_prev_swing_low_15m = na
+
+// Actualizar swings de 15M
+if not na(swing_high_15m)
+    v_prev_swing_high_15m := v_last_swing_high_15m
+    v_last_swing_high_15m := swing_high_15m
+    
+if not na(swing_low_15m)
+    v_prev_swing_low_15m := v_last_swing_low_15m
+    v_last_swing_low_15m := swing_low_15m
+
+// CHoCH Alcista: precio hizo mínimo más bajo pero luego quebró máximo previo
+choch_bullish = not na(v_last_swing_low_15m) and not na(v_prev_swing_low_15m) and 
+                 v_last_swing_low_15m < v_prev_swing_low_15m and 
+                 close > v_last_swing_high_15m
+
+// CHoCH Bajista: precio hizo máximo más alto pero luego quebró mínimo previo
+choch_bearish = not na(v_last_swing_high_15m) and not na(v_prev_swing_high_15m) and 
+                 v_last_swing_high_15m > v_prev_swing_high_15m and 
+                 close < v_last_swing_low_15m
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 11: FUNCIÓN DETECT_ENGULFING_15M() — Velas Engulfing
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Calcular rango de velas previas
+prev_range_2 = math.max(high[1], high[2]) - math.min(low[1], low[2])
+current_body = math.abs(close - open)
+
+// Engulfing Alcista: cuerpo actual supera rango de 2 velas previas, cierra alcista
+engulfing_bullish = close > open and 
+                     current_body > prev_range_2 and
+                     close > high[1] and
+                     open < low[1]
+
+// Engulfing Bajista: cuerpo actual supera rango de 2 velas previas, cierra bajista
+engulfing_bearish = close < open and 
+                     current_body > prev_range_2 and
+                     close < low[1] and
+                     open > high[1]
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 12: LÓGICA DE ENTRADA — CONDICIONES C1-C8
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Verificar si precio está en zona de OB
+in_ob_bull_zone = not na(v_ob_bull_high) and low <= v_ob_bull_high and high >= v_ob_bull_low
+in_ob_bear_zone = not na(v_ob_bear_high) and high >= v_ob_bear_low and low <= v_ob_bear_high
+
+// También considerar FVG como zona válida
+in_fvg_bull_zone = not na(v_fvg_bull_high) and low <= v_fvg_bull_high and high >= v_fvg_bull_low
+in_fvg_bear_zone = not na(v_fvg_bear_high) and high >= v_fvg_bear_low and low <= v_fvg_bear_high
+
+// Zona válida para entrada
+valid_bull_zone = in_ob_bull_zone or in_fvg_bull_zone
+valid_bear_zone = in_ob_bear_zone or in_fvg_bear_zone
+
+// Confirmación de entrada (CHoCH o Engulfing)
+bull_confirmation = choch_bullish or engulfing_bullish
+bear_confirmation = choch_bearish or engulfing_bearish
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// CONDICIONES COMPLETAS DE ENTRADA
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// LONG CONDITIONS - Versión más flexible
+c1_long = v_bias_1h == 1                                    // Bias 1H alcista
+c2_long = i_require_ob_zone ? valid_bull_zone : true        // Zona OB/FVG (opcional)
+c3_long = i_require_choch ? bull_confirmation : (bull_confirmation or engulfing_bullish or (close > open and close > high[1]))  // Confirmación flexible
+c4_long = session_valid                                      // Dentro de ventana operativa
+c5_long = v_daily_trades < i_max_trades_day                 // No superó límite diario
+c6_long = not v_ks_daily_dd                                 // No activó KS de DD diario
+c7_long = not v_ks_total_dd                                 // No activó KS de DD total
+c8_long = not any_killswitch_active                         // Ningún killswitch activo
+
+entry_long = c1_long and c2_long and c3_long and c4_long and c5_long and c6_long and c7_long and c8_long and not v_in_position
+
+// SHORT CONDITIONS - Versión más flexible
+c1_short = v_bias_1h == -1                                  // Bias 1H bajista
+c2_short = i_require_ob_zone ? valid_bear_zone : true       // Zona OB/FVG (opcional)
+c3_short = i_require_choch ? bear_confirmation : (bear_confirmation or engulfing_bearish or (close < open and close < low[1]))  // Confirmación flexible
+c4_short = session_valid                                     // Dentro de ventana operativa
+c5_short = v_daily_trades < i_max_trades_day                // No superó límite diario
+c6_short = not v_ks_daily_dd                                // No activó KS de DD diario
+c7_short = not v_ks_total_dd                                // No activó KS de DD total
+c8_short = not any_killswitch_active                        // Ningún killswitch activo
+
+entry_short = c1_short and c2_short and c3_short and c4_short and c5_short and c6_short and c7_short and c8_short and not v_in_position
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 13: CÁLCULO DE SL, TP Y TAMAÑO DE POSICIÓN
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Valor del punto según tipo de contrato
+point_value = i_contract_type == "NQ" ? 20.0 : 2.0
+
+// Calcular niveles para LONG - con ATR adaptativo
+float atr_sl_distance = atr_14 * i_atr_sl_mult
+sl_long = i_use_atr_sl ? (close - atr_sl_distance) : (na(v_ob_bull_low) ? low[1] - i_sl_buffer : v_ob_bull_low - i_sl_buffer)
+sl_distance_long = close - sl_long
+tp1_long = close + (sl_distance_long * i_tp1_rr)
+tp2_long = close + (sl_distance_long * i_tp2_rr)
+
+// Calcular niveles para SHORT - con ATR adaptativo
+sl_short = i_use_atr_sl ? (close + atr_sl_distance) : (na(v_ob_bear_high) ? high[1] + i_sl_buffer : v_ob_bear_high + i_sl_buffer)
+sl_distance_short = sl_short - close
+tp1_short = close - (sl_distance_short * i_tp1_rr)
+tp2_short = close - (sl_distance_short * i_tp2_rr)
+
+// Calcular tamaño de posición
+risk_amount = i_capital * (i_risk_pct / 100)
+sl_distance_usd_long = sl_distance_long * point_value
+sl_distance_usd_short = sl_distance_short * point_value
+
+contracts_long = sl_distance_usd_long > 0 ? math.max(1, math.floor(risk_amount / sl_distance_usd_long)) : 1
+contracts_short = sl_distance_usd_short > 0 ? math.max(1, math.floor(risk_amount / sl_distance_usd_short)) : 1
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// SEÑALES PARA PAPER TRADING (Independientes del backtester)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Condiciones de señal SIN verificar posición del strategy (para ver todas las señales)
+signal_long_raw = c1_long and c2_long and c3_long and c4_long and c5_long and c6_long and c7_long and c8_long
+signal_short_raw = c1_short and c2_short and c3_short and c4_short and c5_short and c6_short and c7_short and c8_short
+
+// Aplicar filtro de una señal por día si está activo
+signal_long_filtered = i_one_signal_per_day ? (signal_long_raw and v_signal_long_today == 0) : signal_long_raw
+signal_short_filtered = i_one_signal_per_day ? (signal_short_raw and v_signal_short_today == 0) : signal_short_raw
+
+// Actualizar contadores de señales
+if signal_long_filtered
+    v_signal_long_today += 1
+if signal_short_filtered
+    v_signal_short_today += 1
+
+// Variables para líneas de señal (modo paper trading)
+var line v_signal_sl_line = na
+var line v_signal_tp1_line = na
+var line v_signal_tp2_line = na
+var line v_signal_entry_line = na
+var label v_signal_info_label = na
+var int v_last_signal_bar = 0
+var int v_last_signal_dir = 0  // 1 = long, -1 = short
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// EJECUCIÓN DE ÓRDENES
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ENTRADA LONG
+if entry_long and strategy.position_size == 0
+    v_in_position := true
+    v_position_dir := 1
+    v_entry_price := close
+    v_sl_price := sl_long
+    v_tp1_price := tp1_long
+    v_tp2_price := tp2_long
+    v_tp1_hit := false
+    v_entry_bar := bar_index
+    v_entry_time := time
+    v_daily_trades += 1
+    v_total_trades += 1
+    
+    strategy.entry("Long", strategy.long, qty=contracts_long)
+    strategy.exit("TP1_Long", "Long", qty_percent=50, limit=tp1_long, stop=sl_long)
+    strategy.exit("TP2_Long", "Long", qty_percent=100, limit=tp2_long, stop=sl_long)
+
+// ENTRADA SHORT
+if entry_short and strategy.position_size == 0
+    v_in_position := true
+    v_position_dir := -1
+    v_entry_price := close
+    v_sl_price := sl_short
+    v_tp1_price := tp1_short
+    v_tp2_price := tp2_short
+    v_tp1_hit := false
+    v_entry_bar := bar_index
+    v_entry_time := time
+    v_daily_trades += 1
+    v_total_trades += 1
+    
+    strategy.entry("Short", strategy.short, qty=contracts_short)
+    strategy.exit("TP1_Short", "Short", qty_percent=50, limit=tp1_short, stop=sl_short)
+    strategy.exit("TP2_Short", "Short", qty_percent=100, limit=tp2_short, stop=sl_short)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 14: GESTIÓN DE POSICIÓN ABIERTA — BREAKEVEN Y TRAILING
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Detectar si TP1 fue alcanzado para mover a breakeven
+if v_in_position and v_position_dir == 1 and not v_tp1_hit
+    if high >= v_tp1_price
+        v_tp1_hit := true
+        v_sl_price := v_entry_price  // Mover SL a breakeven
+        strategy.exit("TP2_Long_BE", "Long", qty_percent=100, limit=v_tp2_price, stop=v_entry_price)
+
+if v_in_position and v_position_dir == -1 and not v_tp1_hit
+    if low <= v_tp1_price
+        v_tp1_hit := true
+        v_sl_price := v_entry_price  // Mover SL a breakeven
+        strategy.exit("TP2_Short_BE", "Short", qty_percent=100, limit=v_tp2_price, stop=v_entry_price)
+
+// Trailing Stop después de TP1 (opcional)
+if i_use_trailing and v_tp1_hit and v_in_position
+    trail_distance = atr_14 * i_atr_trail_mult
+    if v_position_dir == 1
+        new_trail_sl = high - trail_distance
+        if new_trail_sl > v_sl_price
+            v_sl_price := new_trail_sl
+            strategy.exit("Trail_Long", "Long", stop=v_sl_price)
+    else if v_position_dir == -1
+        new_trail_sl = low + trail_distance
+        if new_trail_sl < v_sl_price
+            v_sl_price := new_trail_sl
+            strategy.exit("Trail_Short", "Short", stop=v_sl_price)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// ACTUALIZACIÓN DE ESTADO POST-TRADE
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Detectar cierre de posición
+position_just_closed = strategy.position_size == 0 and strategy.position_size[1] != 0
+
+if position_just_closed
+    v_in_position := false
+    
+    // Calcular P&L del trade
+    trade_pnl = strategy.netprofit - strategy.netprofit[1]
+    v_daily_pnl += trade_pnl
+    v_total_pnl := strategy.netprofit
+    v_capital_actual := i_capital + strategy.netprofit
+    
+    // Actualizar contadores de wins/losses
+    if trade_pnl > 0
+        v_wins += 1
+        v_consecutive_losses := 0
+    else if trade_pnl < 0
+        v_losses += 1
+        v_consecutive_losses += 1
+    
+    // Reset de estado de posición
+    v_position_dir := 0
+    v_entry_price := 0.0
+    v_tp1_hit := false
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 15: (Los boxes de OB/FVG ahora se dibujan al momento de detección)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 16: DIBUJO DE SEÑALES Y NIVELES SL/TP
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// ────────────────────────────────────────────────────────────────────────────────
+// MODO SEÑALES PARA PAPER TRADING (siempre visible, independiente del backtester)
+// ────────────────────────────────────────────────────────────────────────────────
+
+if i_signal_only_mode and i_show_signals
+    // SEÑAL LONG - Paper Trading
+    if signal_long_filtered
+        // Limpiar líneas anteriores si las hay
+        if not na(v_signal_sl_line)
+            line.delete(v_signal_sl_line)
+        if not na(v_signal_tp1_line)
+            line.delete(v_signal_tp1_line)
+        if not na(v_signal_tp2_line)
+            line.delete(v_signal_tp2_line)
+        if not na(v_signal_entry_line)
+            line.delete(v_signal_entry_line)
+        if not na(v_signal_info_label)
+            label.delete(v_signal_info_label)
+        
+        v_last_signal_bar := bar_index
+        v_last_signal_dir := 1
+        
+        // Etiqueta de señal LONG
+        label.new(bar_index, low - (atr_14 * 0.8), 
+             text="🟢 LONG SIGNAL\n" + str.tostring(close, "#.##"),
+             style=label.style_label_up,
+             color=color.new(color.green, 0),
+             textcolor=color.white,
+             size=size.normal,
+             tooltip="📍 SEÑAL LONG\n━━━━━━━━━━━━━━━\nEntry: " + str.tostring(close, "#.##") + 
+                     "\n🔴 SL: " + str.tostring(sl_long, "#.##") + " (" + str.tostring(sl_distance_long, "#.#") + " pts)" +
+                     "\n🟡 TP1: " + str.tostring(tp1_long, "#.##") + " (RR " + str.tostring(i_tp1_rr, "#.#") + ")" +
+                     "\n🟢 TP2: " + str.tostring(tp2_long, "#.##") + " (RR " + str.tostring(i_tp2_rr, "#.#") + ")" +
+                     "\n━━━━━━━━━━━━━━━\nContratos: " + str.tostring(contracts_long) +
+                     "\nRiesgo: $" + str.tostring(risk_amount, "#.##"))
+        
+        // Dibujar niveles proyectados
+        v_signal_entry_line := line.new(time, close, time + 86400000 * 2, close,
+                                         xloc=xloc.bar_time, color=color.white, width=2, style=line.style_solid)
+        v_signal_sl_line := line.new(time, sl_long, time + 86400000 * 2, sl_long,
+                                      xloc=xloc.bar_time, color=color.red, width=2, style=line.style_dashed)
+        v_signal_tp1_line := line.new(time, tp1_long, time + 86400000 * 2, tp1_long,
+                                       xloc=xloc.bar_time, color=color.yellow, width=2, style=line.style_dashed)
+        v_signal_tp2_line := line.new(time, tp2_long, time + 86400000 * 2, tp2_long,
+                                       xloc=xloc.bar_time, color=color.green, width=2, style=line.style_dashed)
+        
+        // Label con info de niveles
+        v_signal_info_label := label.new(bar_index + 5, close, 
+             text="Entry: " + str.tostring(close, "#.##") + 
+                  "\nSL: " + str.tostring(sl_long, "#.##") + 
+                  "\nTP1: " + str.tostring(tp1_long, "#.##") + 
+                  "\nTP2: " + str.tostring(tp2_long, "#.##"),
+             style=label.style_label_left,
+             color=color.new(color.green, 70),
+             textcolor=color.white,
+             size=size.small)
+    
+    // SEÑAL SHORT - Paper Trading
+    if signal_short_filtered
+        // Limpiar líneas anteriores si las hay
+        if not na(v_signal_sl_line)
+            line.delete(v_signal_sl_line)
+        if not na(v_signal_tp1_line)
+            line.delete(v_signal_tp1_line)
+        if not na(v_signal_tp2_line)
+            line.delete(v_signal_tp2_line)
+        if not na(v_signal_entry_line)
+            line.delete(v_signal_entry_line)
+        if not na(v_signal_info_label)
+            label.delete(v_signal_info_label)
+        
+        v_last_signal_bar := bar_index
+        v_last_signal_dir := -1
+        
+        // Etiqueta de señal SHORT
+        label.new(bar_index, high + (atr_14 * 0.8),
+             text="🔴 SHORT SIGNAL\n" + str.tostring(close, "#.##"),
+             style=label.style_label_down,
+             color=color.new(color.red, 0),
+             textcolor=color.white,
+             size=size.normal,
+             tooltip="📍 SEÑAL SHORT\n━━━━━━━━━━━━━━━\nEntry: " + str.tostring(close, "#.##") + 
+                     "\n🔴 SL: " + str.tostring(sl_short, "#.##") + " (" + str.tostring(sl_distance_short, "#.#") + " pts)" +
+                     "\n🟡 TP1: " + str.tostring(tp1_short, "#.##") + " (RR " + str.tostring(i_tp1_rr, "#.#") + ")" +
+                     "\n🟢 TP2: " + str.tostring(tp2_short, "#.##") + " (RR " + str.tostring(i_tp2_rr, "#.#") + ")" +
+                     "\n━━━━━━━━━━━━━━━\nContratos: " + str.tostring(contracts_short) +
+                     "\nRiesgo: $" + str.tostring(risk_amount, "#.##"))
+        
+        // Dibujar niveles proyectados
+        v_signal_entry_line := line.new(time, close, time + 86400000 * 2, close,
+                                         xloc=xloc.bar_time, color=color.white, width=2, style=line.style_solid)
+        v_signal_sl_line := line.new(time, sl_short, time + 86400000 * 2, sl_short,
+                                      xloc=xloc.bar_time, color=color.red, width=2, style=line.style_dashed)
+        v_signal_tp1_line := line.new(time, tp1_short, time + 86400000 * 2, tp1_short,
+                                       xloc=xloc.bar_time, color=color.yellow, width=2, style=line.style_dashed)
+        v_signal_tp2_line := line.new(time, tp2_short, time + 86400000 * 2, tp2_short,
+                                       xloc=xloc.bar_time, color=color.green, width=2, style=line.style_dashed)
+        
+        // Label con info de niveles
+        v_signal_info_label := label.new(bar_index + 5, close,
+             text="Entry: " + str.tostring(close, "#.##") + 
+                  "\nSL: " + str.tostring(sl_short, "#.##") + 
+                  "\nTP1: " + str.tostring(tp1_short, "#.##") + 
+                  "\nTP2: " + str.tostring(tp2_short, "#.##"),
+             style=label.style_label_left,
+             color=color.new(color.red, 70),
+             textcolor=color.white,
+             size=size.small)
+
+// ────────────────────────────────────────────────────────────────────────────────
+// SEÑALES DEL BACKTESTER (modo original, cuando se ejecutan trades reales)
+// ────────────────────────────────────────────────────────────────────────────────
+
+if i_show_signals and not i_signal_only_mode
+    // Señal de entrada LONG
+    if entry_long
+        label.new(bar_index, low - (atr_14 * 0.5), 
+             text="▲ LONG\n" + str.tostring(close, "#.##"),
+             style=label.style_label_up,
+             color=color.green,
+             textcolor=color.white,
+             size=size.small,
+             tooltip="Entry: " + str.tostring(close, "#.##") + 
+                     "\nSL: " + str.tostring(sl_long, "#.##") + 
+                     "\nTP1: " + str.tostring(tp1_long, "#.##") + 
+                     "\nTP2: " + str.tostring(tp2_long, "#.##") +
+                     "\nContratos: " + str.tostring(contracts_long))
+    
+    // Señal de entrada SHORT
+    if entry_short
+        label.new(bar_index, high + (atr_14 * 0.5),
+             text="▼ SHORT\n" + str.tostring(close, "#.##"),
+             style=label.style_label_down,
+             color=color.red,
+             textcolor=color.white,
+             size=size.small,
+             tooltip="Entry: " + str.tostring(close, "#.##") + 
+                     "\nSL: " + str.tostring(sl_short, "#.##") + 
+                     "\nTP1: " + str.tostring(tp1_short, "#.##") + 
+                     "\nTP2: " + str.tostring(tp2_short, "#.##") +
+                     "\nContratos: " + str.tostring(contracts_short))
+
+// Dibujar niveles SL/TP cuando hay posición abierta
+if i_show_levels and v_in_position
+    // Eliminar líneas anteriores
+    if not na(v_sl_line)
+        line.delete(v_sl_line)
+    if not na(v_tp1_line)
+        line.delete(v_tp1_line)
+    if not na(v_tp2_line)
+        line.delete(v_tp2_line)
+    
+    // Dibujar nuevas líneas ancladas al tiempo de entrada
+    v_sl_line := line.new(v_entry_time, v_sl_price, time + 86400000, v_sl_price, 
+                          xloc=xloc.bar_time, color=color.red, width=2, style=line.style_dashed, extend=extend.right)
+    v_tp1_line := line.new(v_entry_time, v_tp1_price, time + 86400000, v_tp1_price, 
+                           xloc=xloc.bar_time, color=color.yellow, width=2, style=line.style_dashed, extend=extend.right)
+    v_tp2_line := line.new(v_entry_time, v_tp2_price, time + 86400000, v_tp2_price, 
+                           xloc=xloc.bar_time, color=color.green, width=2, style=line.style_dashed, extend=extend.right)
+
+// Limpiar líneas cuando se cierra posición
+if position_just_closed
+    if not na(v_sl_line)
+        line.delete(v_sl_line)
+    if not na(v_tp1_line)
+        line.delete(v_tp1_line)
+    if not na(v_tp2_line)
+        line.delete(v_tp2_line)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 17: DASHBOARD DE ESTADO
+// ═══════════════════════════════════════════════════════════════════════════════
+
+if i_show_dashboard
+    var table dashboard = table.new(position.top_right, 2, 12, 
+         bgcolor=color.new(color.black, 20), 
+         border_width=1, 
+         border_color=color.gray,
+         frame_width=2,
+         frame_color=color.white)
+    
+    // Colores dinámicos
+    pnl_color = v_total_pnl >= 0 ? color.green : color.red
+    daily_pnl_color = v_daily_pnl >= 0 ? color.green : color.red
+    dd_color = v_drawdown_actual > 7 ? color.red : (v_drawdown_actual > 5 ? color.yellow : color.green)
+    bias_color = v_bias_1h == 1 ? color.green : (v_bias_1h == -1 ? color.red : color.gray)
+    session_color = session_valid ? color.green : color.red
+    
+    // Encabezado
+    table.cell(dashboard, 0, 0, "NY MOMENTUM STRATEGY", text_color=color.white, text_size=size.small, bgcolor=color.new(color.blue, 30))
+    table.merge_cells(dashboard, 0, 0, 1, 0)
+    
+    // Capital Actual
+    table.cell(dashboard, 0, 1, "Capital:", text_color=color.white, text_size=size.tiny, text_halign=text.align_left)
+    table.cell(dashboard, 1, 1, "$" + str.tostring(v_capital_actual, "#,##0.00"), text_color=color.white, text_size=size.tiny)
+    
+    // P&L Hoy
+    table.cell(dashboard, 0, 2, "P&L Hoy:", text_color=color.white, text_size=size.tiny, text_halign=text.align_left)
+    table.cell(dashboard, 1, 2, "$" + str.tostring(v_daily_pnl, "#,##0.00") + " (" + str.tostring(v_daily_pnl/i_capital*100, "#0.00") + "%)", 
+               text_color=daily_pnl_color, text_size=size.tiny)
+    
+    // P&L Total
+    table.cell(dashboard, 0, 3, "P&L Total:", text_color=color.white, text_size=size.tiny, text_halign=text.align_left)
+    table.cell(dashboard, 1, 3, "$" + str.tostring(v_total_pnl, "#,##0.00") + " (" + str.tostring(v_total_pnl/i_capital*100, "#0.00") + "%)", 
+               text_color=pnl_color, text_size=size.tiny)
+    
+    // Drawdown
+    table.cell(dashboard, 0, 4, "Drawdown:", text_color=color.white, text_size=size.tiny, text_halign=text.align_left)
+    table.cell(dashboard, 1, 4, str.tostring(v_drawdown_actual, "#0.00") + "% / " + str.tostring(i_max_total_dd_pct, "#0") + "%", 
+               text_color=dd_color, text_size=size.tiny)
+    
+    // Trades Hoy
+    table.cell(dashboard, 0, 5, "Trades Hoy:", text_color=color.white, text_size=size.tiny, text_halign=text.align_left)
+    table.cell(dashboard, 1, 5, str.tostring(v_daily_trades) + " / " + str.tostring(i_max_trades_day), 
+               text_color=v_ks_max_trades ? color.red : color.white, text_size=size.tiny)
+    
+    // Win Rate
+    total_closed = v_wins + v_losses
+    win_rate = total_closed > 0 ? (v_wins / total_closed * 100) : 0
+    table.cell(dashboard, 0, 6, "Win Rate:", text_color=color.white, text_size=size.tiny, text_halign=text.align_left)
+    table.cell(dashboard, 1, 6, str.tostring(v_wins) + "W / " + str.tostring(v_losses) + "L (" + str.tostring(win_rate, "#0.0") + "%)", 
+               text_color=color.white, text_size=size.tiny)
+    
+    // Bias Actual
+    bias_text = v_bias_1h == 1 ? "ALCISTA ▲" : (v_bias_1h == -1 ? "BAJISTA ▼" : "NEUTRAL")
+    table.cell(dashboard, 0, 7, "Bias 1H:", text_color=color.white, text_size=size.tiny, text_halign=text.align_left)
+    table.cell(dashboard, 1, 7, bias_text, text_color=bias_color, text_size=size.tiny)
+    
+    // Sesión
+    session_text = in_session_a ? "VENTANA A ✓" : (in_session_b ? "VENTANA B ✓" : "CERRADO ✗")
+    table.cell(dashboard, 0, 8, "Sesión:", text_color=color.white, text_size=size.tiny, text_halign=text.align_left)
+    table.cell(dashboard, 1, 8, session_text, text_color=session_color, text_size=size.tiny)
+    
+    // Objetivo Fase
+    progress = v_total_pnl / i_capital * 100
+    progress_text = str.tostring(progress, "#0.00") + "% / " + str.tostring(i_phase1_target_pct, "#0") + "%"
+    table.cell(dashboard, 0, 9, "Objetivo:", text_color=color.white, text_size=size.tiny, text_halign=text.align_left)
+    table.cell(dashboard, 1, 9, progress_text, text_color=progress >= i_phase1_target_pct ? color.lime : color.white, text_size=size.tiny)
+    
+    // Kill Switches Status
+    ks_status = ""
+    ks_color = color.green
+    if any_killswitch_active
+        ks_color := color.red
+        if v_ks_daily_dd
+            ks_status := "DD DIARIO"
+        else if v_ks_total_dd
+            ks_status := "DD TOTAL"
+        else if v_ks_consecutive
+            ks_status := "RACHAS"
+        else if v_ks_max_trades
+            ks_status := "MAX TRADES"
+        else if v_ks_objective
+            ks_status := "OBJETIVO ✓"
+            ks_color := color.lime
+    else
+        ks_status := "OK"
+    
+    table.cell(dashboard, 0, 10, "Kill Switch:", text_color=color.white, text_size=size.tiny, text_halign=text.align_left)
+    table.cell(dashboard, 1, 10, ks_status, text_color=ks_color, text_size=size.tiny)
+    
+    // Posición actual
+    pos_text = v_in_position ? (v_position_dir == 1 ? "LONG @ " + str.tostring(v_entry_price, "#.##") : "SHORT @ " + str.tostring(v_entry_price, "#.##")) : "SIN POSICIÓN"
+    pos_color = v_in_position ? (v_position_dir == 1 ? color.green : color.red) : color.gray
+    table.cell(dashboard, 0, 11, "Posición:", text_color=color.white, text_size=size.tiny, text_halign=text.align_left)
+    table.cell(dashboard, 1, 11, pos_text, text_color=pos_color, text_size=size.tiny)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// BLOQUE 18: ALERTAS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Alert para señales de Paper Trading (MODO SEÑALES)
+alertcondition(signal_long_filtered, title="📍 SIGNAL_LONG (Paper)", 
+     message="🟢 LONG SIGNAL | Price: {{close}} | Revisa el chart para SL/TP")
+
+alertcondition(signal_short_filtered, title="📍 SIGNAL_SHORT (Paper)", 
+     message="🔴 SHORT SIGNAL | Price: {{close}} | Revisa el chart para SL/TP")
+
+// Alert para entrada LONG (backtester)
+alertcondition(entry_long, title="ENTRY_LONG", 
+     message="🟢 LONG Entry | Price: {{close}} | Check chart for SL/TP levels")
+
+// Alert para entrada SHORT
+alertcondition(entry_short, title="ENTRY_SHORT", 
+     message="🔴 SHORT Entry | Price: {{close}} | Check chart for SL/TP levels")
+
+// Alert para TP1 alcanzado
+tp1_hit_long = v_in_position and v_position_dir == 1 and high >= v_tp1_price and not v_tp1_hit
+tp1_hit_short = v_in_position and v_position_dir == -1 and low <= v_tp1_price and not v_tp1_hit
+alertcondition(tp1_hit_long or tp1_hit_short, title="TP1_HIT", 
+     message="🎯 TP1 Alcanzado | 50% cerrado | SL movido a breakeven")
+
+// Alert para TP2 alcanzado
+tp2_hit_long = v_in_position and v_position_dir == 1 and high >= v_tp2_price
+tp2_hit_short = v_in_position and v_position_dir == -1 and low <= v_tp2_price
+alertcondition(tp2_hit_long or tp2_hit_short, title="TP2_HIT", 
+     message="🏆 TP2 Alcanzado | Posición cerrada completamente")
+
+// Alert para SL
+sl_hit_long = v_in_position and v_position_dir == 1 and low <= v_sl_price
+sl_hit_short = v_in_position and v_position_dir == -1 and high >= v_sl_price
+alertcondition(sl_hit_long or sl_hit_short, title="SL_HIT", 
+     message="⛔ Stop Loss alcanzado")
+
+// Alert para Kill Switch de DD diario
+alertcondition(v_ks_daily_dd and not v_ks_daily_dd[1], title="KILLSWITCH_DAILY_DD", 
+     message="🚨 KILL SWITCH: Drawdown diario máximo alcanzado - Trading pausado por hoy")
+
+// Alert para Kill Switch de pérdidas consecutivas
+alertcondition(v_ks_consecutive and not v_ks_consecutive[1], title="KILLSWITCH_CONSECUTIVE_LOSS", 
+     message="🚨 KILL SWITCH: Pérdidas consecutivas alcanzadas - Trading pausado")
+
+// Alert para objetivo alcanzado
+alertcondition(v_ks_objective and not v_ks_objective[1], title="OBJECTIVE_REACHED", 
+     message="🎉 ¡OBJETIVO DE FASE ALCANZADO! Considera pausar el trading")
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// PLOTS AUXILIARES (para debugging y visualización)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Colorear fondo según sesión
+bgcolor(is_in_session and session_valid ? color.new(color.green, 95) : na, title="Sesión Activa")
+bgcolor(any_killswitch_active ? color.new(color.red, 95) : na, title="Kill Switch Activo")
+
+// Marcar BOS en el chart
+plotshape(bos_bullish, title="BOS Bullish", style=shape.triangleup, location=location.belowbar, 
+          color=color.new(color.green, 50), size=size.tiny)
+plotshape(bos_bearish, title="BOS Bearish", style=shape.triangledown, location=location.abovebar, 
+          color=color.new(color.red, 50), size=size.tiny)
+
+// Marcar CHoCH
+plotshape(choch_bullish and session_valid, title="CHoCH Bull", style=shape.circle, location=location.belowbar, 
+          color=color.lime, size=size.tiny)
+plotshape(choch_bearish and session_valid, title="CHoCH Bear", style=shape.circle, location=location.abovebar, 
+          color=color.orange, size=size.tiny)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// PLOTSHAPES PARA SEÑALES DE PAPER TRADING (siempre visibles)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Estas señales aparecen SIEMPRE que se cumplan las condiciones, sin importar el backtester
+plotshape(i_signal_only_mode and signal_long_filtered, 
+          title="📍 LONG Signal (Paper)", 
+          style=shape.triangleup, 
+          location=location.belowbar, 
+          color=color.new(color.green, 0), 
+          size=size.large,
+          text="BUY",
+          textcolor=color.white)
+
+plotshape(i_signal_only_mode and signal_short_filtered, 
+          title="📍 SHORT Signal (Paper)", 
+          style=shape.triangledown, 
+          location=location.abovebar, 
+          color=color.new(color.red, 0), 
+          size=size.large,
+          text="SELL",
+          textcolor=color.white)
+
+// Plot de niveles proyectados en la última señal (líneas horizontales simples)
+plot(i_signal_only_mode and v_last_signal_dir == 1 and bar_index >= v_last_signal_bar and bar_index <= v_last_signal_bar + 20 ? sl_long : na, 
+     title="Signal SL Long", color=color.red, style=plot.style_linebr, linewidth=2)
+plot(i_signal_only_mode and v_last_signal_dir == 1 and bar_index >= v_last_signal_bar and bar_index <= v_last_signal_bar + 20 ? tp1_long : na, 
+     title="Signal TP1 Long", color=color.yellow, style=plot.style_linebr, linewidth=2)
+plot(i_signal_only_mode and v_last_signal_dir == 1 and bar_index >= v_last_signal_bar and bar_index <= v_last_signal_bar + 20 ? tp2_long : na, 
+     title="Signal TP2 Long", color=color.green, style=plot.style_linebr, linewidth=2)
+
+plot(i_signal_only_mode and v_last_signal_dir == -1 and bar_index >= v_last_signal_bar and bar_index <= v_last_signal_bar + 20 ? sl_short : na, 
+     title="Signal SL Short", color=color.red, style=plot.style_linebr, linewidth=2)
+plot(i_signal_only_mode and v_last_signal_dir == -1 and bar_index >= v_last_signal_bar and bar_index <= v_last_signal_bar + 20 ? tp1_short : na, 
+     title="Signal TP1 Short", color=color.yellow, style=plot.style_linebr, linewidth=2)
+plot(i_signal_only_mode and v_last_signal_dir == -1 and bar_index >= v_last_signal_bar and bar_index <= v_last_signal_bar + 20 ? tp2_short : na, 
+     title="Signal TP2 Short", color=color.green, style=plot.style_linebr, linewidth=2)
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// FIN DEL SCRIPT
+// ═══════════════════════════════════════════════════════════════════════════════

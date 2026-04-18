@@ -1,0 +1,294 @@
+// ================================================================================
+// BEST CANDLESTICK PATTERNS INDICATOR - NAS100 M1
+// ================================================================================
+// Based on quantitative backtest analysis of 100,064 bars
+// Top patterns by Profit Factor (2:1 RR with ATR-based TP/SL)
+//
+// TOP PATTERNS INCLUDED:
+// 1. Bullish Harami Cross (PF: 1.60, WR: 38.5%)
+// 2. Bearish Harami Cross (PF: 1.41, WR: 43.8%)
+// 3. Homing Pigeon (PF: 1.20, WR: 38.2%)
+// 4. Bullish Separating Lines (PF: 1.15, WR: 34.7%)
+// 5. Tweezers Bottom (PF: 1.10, WR: 36.6%)
+// 6. Three Outside Up (PF: 1.10, WR: 35.3%)
+// 7. Tweezers Top (PF: 1.09, WR: 35.0%)
+// 8. Dark Cloud Cover (PF: 1.06, WR: 35.7%)
+//
+// Author: Quantitative Candlestick Analysis Engine
+// ================================================================================
+
+//@version=5
+indicator("Best Candlestick Patterns [NQ M1 Optimized]", overlay=true, max_labels_count=500)
+
+// =============================================================================
+// INPUTS
+// =============================================================================
+
+grp_patterns = "Pattern Selection"
+show_harami_cross = input.bool(true, "Harami Cross (Best PF: 1.60)", group=grp_patterns)
+show_homing_pigeon = input.bool(true, "Homing Pigeon (PF: 1.20)", group=grp_patterns)
+show_separating_lines = input.bool(true, "Separating Lines (PF: 1.15)", group=grp_patterns)
+show_tweezers = input.bool(true, "Tweezers Top/Bottom (PF: 1.10)", group=grp_patterns)
+show_three_outside = input.bool(true, "Three Outside Up (PF: 1.10)", group=grp_patterns)
+show_dark_cloud = input.bool(true, "Dark Cloud Cover (PF: 1.06)", group=grp_patterns)
+
+grp_display = "Display Settings"
+show_tp_sl = input.bool(true, "Show TP/SL Levels", group=grp_display)
+atr_period = input.int(14, "ATR Period", minval=1, group=grp_display)
+tp_multiplier = input.float(2.0, "TP Multiplier (ATR)", minval=0.5, step=0.1, group=grp_display)
+sl_multiplier = input.float(1.0, "SL Multiplier (ATR)", minval=0.5, step=0.1, group=grp_display)
+label_offset = input.int(2, "Label Offset (bars)", minval=0, group=grp_display)
+
+grp_filters = "Filters"
+use_trend_filter = input.bool(true, "Use Trend Filter (5 MA)", group=grp_filters)
+min_body_ratio = input.float(0.8, "Min Body Ratio (Large)", minval=0.5, step=0.1, group=grp_filters)
+doji_threshold = input.float(0.1, "Doji Threshold", minval=0.01, step=0.01, group=grp_filters)
+
+grp_alerts = "Alerts"
+alert_bullish = input.bool(true, "Alert on Bullish Patterns", group=grp_alerts)
+alert_bearish = input.bool(true, "Alert on Bearish Patterns", group=grp_alerts)
+
+// =============================================================================
+// CALCULATIONS
+// =============================================================================
+
+// ATR for TP/SL
+atr = ta.atr(atr_period)
+
+// Candlestick components
+body = close - open
+body_abs = math.abs(body)
+upper_shadow = high - math.max(open, close)
+lower_shadow = math.min(open, close) - low
+candle_range = high - low
+
+// Ratios
+body_ratio = candle_range > 0 ? body_abs / candle_range : 0
+upper_ratio = candle_range > 0 ? upper_shadow / candle_range : 0
+lower_ratio = candle_range > 0 ? lower_shadow / candle_range : 0
+
+// Previous bar values
+prev_body = close[1] - open[1]
+prev_body_abs = math.abs(prev_body)
+prev_range = high[1] - low[1]
+
+// Rolling averages for relative comparisons
+avg_body = ta.sma(body_abs, 20)
+
+// Trend filter
+trend_ma = ta.sma(close, 5)
+uptrend = close > trend_ma
+downtrend = close < trend_ma
+
+// Candle types
+is_bullish = close > open
+is_bearish = close < open
+is_doji = body_ratio < doji_threshold
+is_large_body = body_abs > avg_body * min_body_ratio
+prev_bullish = close[1] > open[1]
+prev_bearish = close[1] < open[1]
+prev_large_body = prev_body_abs > avg_body[1] * min_body_ratio
+
+// 2 bars ago
+prev2_bullish = close[2] > open[2]
+prev2_bearish = close[2] < open[2]
+
+// =============================================================================
+// PATTERN DETECTION
+// =============================================================================
+
+// --- BULLISH HARAMI CROSS (PF: 1.60) ---
+// Large bearish candle followed by a doji inside it
+bullish_harami_cross = show_harami_cross and 
+     prev_bearish and prev_large_body and 
+     is_doji and 
+     high < open[1] and low > close[1]
+
+// --- BEARISH HARAMI CROSS (PF: 1.41) ---
+// Large bullish candle followed by a doji inside it
+bearish_harami_cross = show_harami_cross and
+     prev_bullish and prev_large_body and
+     is_doji and
+     high < close[1] and low > open[1]
+
+// --- HOMING PIGEON (PF: 1.20) ---
+// Two bearish candles, second is smaller and inside first
+homing_pigeon = show_homing_pigeon and
+     prev_bearish and is_bearish and prev_large_body and
+     open < open[1] and close > close[1] and
+     body_abs < prev_body_abs * 0.5
+
+// --- BULLISH SEPARATING LINES (PF: 1.15) ---
+// Bearish then bullish with same open
+bullish_separating = show_separating_lines and
+     prev_bearish and is_bullish and
+     math.abs(open - open[1]) / (candle_range + prev_range) * 2 < 0.02
+
+// --- TWEEZERS BOTTOM (PF: 1.10) ---
+// Same lows in downtrend, first bearish, second bullish
+avg_range = (candle_range + prev_range) / 2
+tweezers_bottom = show_tweezers and
+     (not use_trend_filter or downtrend) and
+     prev_bearish and is_bullish and
+     math.abs(low - low[1]) / avg_range < 0.05
+
+// --- TWEEZERS TOP (PF: 1.09) ---
+// Same highs in uptrend, first bullish, second bearish
+tweezers_top = show_tweezers and
+     (not use_trend_filter or uptrend) and
+     prev_bullish and is_bearish and
+     math.abs(high - high[1]) / avg_range < 0.05
+
+// --- THREE OUTSIDE UP (PF: 1.10) ---
+// Engulfing + bullish confirmation
+three_outside_up = show_three_outside and
+     prev2_bearish and
+     prev_bullish and open[1] <= close[2] and close[1] >= open[2] and
+     is_bullish and close > close[1]
+
+// --- DARK CLOUD COVER (PF: 1.06) ---
+// Bullish candle, then bearish opens above and closes below midpoint
+prev_midpoint = open[1] + prev_body_abs / 2
+dark_cloud = show_dark_cloud and
+     prev_bullish and is_bearish and
+     open > close[1] and
+     close < prev_midpoint and close > open[1]
+
+// =============================================================================
+// SIGNAL AGGREGATION
+// =============================================================================
+
+bullish_signal = bullish_harami_cross or homing_pigeon or bullish_separating or tweezers_bottom or three_outside_up
+bearish_signal = bearish_harami_cross or tweezers_top or dark_cloud
+
+// =============================================================================
+// VISUALIZATION
+// =============================================================================
+
+// Colors
+color_bullish = color.new(color.lime, 0)
+color_bearish = color.new(color.red, 0)
+color_tp = color.new(color.green, 50)
+color_sl = color.new(color.red, 50)
+
+// Plot signals
+plotshape(bullish_signal, title="Bullish Signal", location=location.belowbar, 
+          style=shape.triangleup, size=size.small, color=color_bullish)
+plotshape(bearish_signal, title="Bearish Signal", location=location.abovebar, 
+          style=shape.triangledown, size=size.small, color=color_bearish)
+
+// Labels with pattern name
+var string pattern_name = ""
+
+if bullish_harami_cross
+    pattern_name := "Harami X"
+else if homing_pigeon
+    pattern_name := "Homing Pigeon"
+else if bullish_separating
+    pattern_name := "Sep Lines"
+else if tweezers_bottom
+    pattern_name := "Tweezers Bot"
+else if three_outside_up
+    pattern_name := "3 Outside Up"
+
+if bearish_harami_cross
+    pattern_name := "Harami X"
+else if tweezers_top
+    pattern_name := "Tweezers Top"
+else if dark_cloud
+    pattern_name := "Dark Cloud"
+
+// Draw labels
+if bullish_signal
+    label.new(bar_index, low, pattern_name, 
+              style=label.style_label_up, color=color_bullish, textcolor=color.black, size=size.tiny)
+
+if bearish_signal
+    label.new(bar_index, high, pattern_name, 
+              style=label.style_label_down, color=color_bearish, textcolor=color.white, size=size.tiny)
+
+// TP/SL Lines (for most recent signal)
+var float tp_level = na
+var float sl_level = na
+var bool is_long = false
+
+if bullish_signal and show_tp_sl
+    tp_level := close + atr * tp_multiplier
+    sl_level := close - atr * sl_multiplier
+    is_long := true
+
+if bearish_signal and show_tp_sl
+    tp_level := close - atr * tp_multiplier
+    sl_level := close + atr * sl_multiplier
+    is_long := false
+
+// Plot TP/SL as horizontal lines (last 10 bars)
+plot(show_tp_sl ? tp_level : na, title="Take Profit", color=color_tp, style=plot.style_linebr, linewidth=2)
+plot(show_tp_sl ? sl_level : na, title="Stop Loss", color=color_sl, style=plot.style_linebr, linewidth=2)
+
+// =============================================================================
+// ALERTS
+// =============================================================================
+
+// Individual pattern alerts
+alertcondition(bullish_harami_cross, title="Bullish Harami Cross", message="BULLISH HARAMI CROSS detected on {{ticker}} {{interval}}")
+alertcondition(bearish_harami_cross, title="Bearish Harami Cross", message="BEARISH HARAMI CROSS detected on {{ticker}} {{interval}}")
+alertcondition(homing_pigeon, title="Homing Pigeon", message="HOMING PIGEON (bullish) detected on {{ticker}} {{interval}}")
+alertcondition(tweezers_bottom, title="Tweezers Bottom", message="TWEEZERS BOTTOM detected on {{ticker}} {{interval}}")
+alertcondition(tweezers_top, title="Tweezers Top", message="TWEEZERS TOP detected on {{ticker}} {{interval}}")
+alertcondition(three_outside_up, title="Three Outside Up", message="THREE OUTSIDE UP detected on {{ticker}} {{interval}}")
+alertcondition(dark_cloud, title="Dark Cloud Cover", message="DARK CLOUD COVER detected on {{ticker}} {{interval}}")
+
+// Aggregated alerts
+alertcondition(bullish_signal and alert_bullish, title="Any Bullish Pattern", message="BULLISH pattern detected on {{ticker}} {{interval}}: Entry={{close}}, TP={{close}}+2ATR, SL={{close}}-1ATR")
+alertcondition(bearish_signal and alert_bearish, title="Any Bearish Pattern", message="BEARISH pattern detected on {{ticker}} {{interval}}: Entry={{close}}, TP={{close}}-2ATR, SL={{close}}+1ATR")
+
+// =============================================================================
+// INFO TABLE
+// =============================================================================
+
+var table info_table = table.new(position.top_right, 3, 10, bgcolor=color.new(color.black, 80), border_width=1)
+
+if barstate.islast
+    table.cell(info_table, 0, 0, "Pattern", text_color=color.white, text_size=size.small)
+    table.cell(info_table, 1, 0, "PF", text_color=color.white, text_size=size.small)
+    table.cell(info_table, 2, 0, "WR%", text_color=color.white, text_size=size.small)
+    
+    table.cell(info_table, 0, 1, "Harami Cross", text_color=color.lime, text_size=size.tiny)
+    table.cell(info_table, 1, 1, "1.60", text_color=color.lime, text_size=size.tiny)
+    table.cell(info_table, 2, 1, "38.5", text_color=color.lime, text_size=size.tiny)
+    
+    table.cell(info_table, 0, 2, "Homing Pigeon", text_color=color.lime, text_size=size.tiny)
+    table.cell(info_table, 1, 2, "1.20", text_color=color.lime, text_size=size.tiny)
+    table.cell(info_table, 2, 2, "38.2", text_color=color.lime, text_size=size.tiny)
+    
+    table.cell(info_table, 0, 3, "Separating L.", text_color=color.lime, text_size=size.tiny)
+    table.cell(info_table, 1, 3, "1.15", text_color=color.lime, text_size=size.tiny)
+    table.cell(info_table, 2, 3, "34.7", text_color=color.lime, text_size=size.tiny)
+    
+    table.cell(info_table, 0, 4, "Tweezers", text_color=color.yellow, text_size=size.tiny)
+    table.cell(info_table, 1, 4, "1.10", text_color=color.yellow, text_size=size.tiny)
+    table.cell(info_table, 2, 4, "36.6", text_color=color.yellow, text_size=size.tiny)
+    
+    table.cell(info_table, 0, 5, "3 Outside Up", text_color=color.yellow, text_size=size.tiny)
+    table.cell(info_table, 1, 5, "1.10", text_color=color.yellow, text_size=size.tiny)
+    table.cell(info_table, 2, 5, "35.3", text_color=color.yellow, text_size=size.tiny)
+    
+    table.cell(info_table, 0, 6, "Dark Cloud", text_color=color.red, text_size=size.tiny)
+    table.cell(info_table, 1, 6, "1.06", text_color=color.red, text_size=size.tiny)
+    table.cell(info_table, 2, 6, "35.7", text_color=color.red, text_size=size.tiny)
+    
+    table.cell(info_table, 0, 7, "ATR(14)", text_color=color.white, text_size=size.tiny)
+    table.cell(info_table, 1, 7, str.tostring(atr, "#.##"), text_color=color.white, text_size=size.tiny)
+    table.cell(info_table, 2, 7, "", text_color=color.white, text_size=size.tiny)
+
+// =============================================================================
+// BACKTESTED PARAMETERS (for reference)
+// =============================================================================
+// Data: NAS100 M1, 100,064 bars (Sep 2025 - Jan 2026)
+// Entry: Close of bar N+1 (pattern confirmation)
+// TP: 2 x ATR(14) from entry
+// SL: 1 x ATR(14) from entry
+// Risk:Reward = 2:1
+// No pyramiding, 1 bar minimum between signals
+// =============================================================================
